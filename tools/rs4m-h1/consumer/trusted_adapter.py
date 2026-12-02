@@ -23,8 +23,11 @@ def git(*args,input=None):
  q=subprocess.run(['git','--no-optional-locks','-c','protocol.allow=never','-c','protocol.file.allow=always','--git-dir='+str(REPO),*args],input=input,capture_output=True)
  need(q.returncode==0,'GIT_READ_FAILED');return q.stdout
 
+from video_contract import build_row, image_name, validate_item
+
 def image_path(path,ids):
  safe_path(path)
+ if image_name(path,ids):return path
  m=re.fullmatch(r'(?:bgz-media/)?(kolaji|poslaniya)/(full|og)/(bgzona-([pm])-[0-9]{5})(?:-r[0-9]{4}-[a-f0-9]{12}|-[a-f0-9]{12})?(?:_hu_[a-f0-9]+)?\.(?:jpg|jpeg|png|gif|webp)',path)
  need(m is not None and m[3] in ids and m[4]=={'kolaji':'p','poslaniya':'m'}[m[1]],'PUBLIC_NAMESPACE')
  return path
@@ -75,7 +78,10 @@ def validate(binding,state,files):
  reg=strict(files['registry.json']);cat=strict(files['artifact/catalog.json']);current=strict(files['expected-files.json'])
  need(set(cat)=={'schema','items'} and cat['schema']==1,'CATALOG_SCHEMA');need(isinstance(cat['items'],list),'CATALOG_ITEMS')
  need(set(reg)=={'schema','seq','counters','previous','items'} and reg['schema']==1,'PUBLIC_REGISTRY_FIELDS')
- for item in reg['items'].values():
+ for key,item in reg['items'].items():
+  if item.get('collection')=='videa':
+   validate_item(key,item,need);read_activity(item)
+   continue
   need(set(item)-{'activity'}=={'id','collection','number','page_url','state','slideshow','description','desired_revision','revisions','og'},'PUBLIC_ITEM_FIELDS');read_activity(item)
   need(bool(item['revisions']) and item['desired_revision']==len(item['revisions']),'PUBLIC_REVISION_HISTORY')
   for number,rev in enumerate(item['revisions'],1):
@@ -88,7 +94,11 @@ def validate(binding,state,files):
   else:need(path in {'manifest.json','registry.json','expected-files.json','artifact/catalog.json'},'PRIVATE_INPUT_FILE')
  need(current=={p.removeprefix('artifact/'):h for p,h in manifest['files'].items() if p.startswith('artifact/')},'CURRENT_INPUT_SET')
  for row in cat['items']:
-  key=row['id'];need(key in ids and key not in used,'CATALOG_ID');used.add(key);item=reg['items'][key];rev=item['revisions'][-1];col=item['collection'];n=item['number']
+  key=row['id'];need(key in ids and key not in used,'CATALOG_ID');used.add(key);item=reg['items'][key]
+  if item['collection']=='videa':
+   rows.append(build_row(row,item,current,need))
+   continue
+  rev=item['revisions'][-1];col=item['collection'];n=item['number']
   url='/'+col+'/'+('kolaj-' if col=='kolaji' else 'p-')+f'{n:05d}/'
   need(row['state']==item['state']=='published' and key==item['id']==f"bgzona-{'p' if col=='kolaji' else 'm'}-{n:05d}" and row['collection']==col and row['page_url']==item['page_url']==url,'ID_URL_STATE')
   need(row['revision']==rev['number'] and row['original']==rev['public_path'] and row['description']==item['description'] and row['slideshow']==item['slideshow'],'CATALOG_REGISTRY')

@@ -10,7 +10,11 @@ ROOT=Path(__file__).resolve().parent
 from runtime_bootstrap import load
 DEPENDENCIES=load()
 import privacy_gate
-from importer import data,digest,text,probe,atomic,COLS,EXTS,Reject
+from importer import data,digest,text,probe,atomic,COLS as IMAGE_COLS,EXTS,Reject
+import video_contract
+import video_intake
+
+COLS = {**IMAGE_COLS, 'videa': 'v'}
 
 class Stop(ValueError):pass
 
@@ -34,7 +38,10 @@ def source_files(source,commit):
   if path.split('/',1)[0] not in ('incoming','library'):continue  # Data outside media is never read/executed.
   safe(path)
   need(mode=='100644' and typ=='blob' and path.startswith(('incoming/','library/')),'UNTRUSTED_SOURCE_ENTRY')
-  need(PurePosixPath(path).suffix.lower() in EXTS or PurePosixPath(path).suffix.lower()=='.txt','UNKNOWN_MEDIA_FILE')
+  parts=PurePosixPath(path).parts
+  video=parts[:2]==('incoming','videa') or parts[:3]==('incoming','replace','videa')
+  allowed=('.url','.txt','.jpg','.png') if video else (*EXTS,'.txt')
+  need(PurePosixPath(path).suffix.lower() in allowed,'UNKNOWN_MEDIA_FILE')
   need(path.casefold() not in folded,'SOURCE_CASE_COLLISION');folded.add(path.casefold());files[path]=git(source,'cat-file','blob',oid)
  return files
 
@@ -66,7 +73,7 @@ def units(files,registry):
  for path,raw in sorted(files.items()):
   parts=PurePosixPath(path).parts
   library_state=None
-  if len(parts)==5 and parts[0]=='library' and parts[1] in COLS and parts[2] in ('published','archived'):
+  if len(parts)==5 and parts[0]=='library' and parts[1] in IMAGE_COLS and parts[2] in ('published','archived'):
    library_state=parts[2]
    key=parts[3];need(re.fullmatch('bgzona-'+COLS[parts[1]]+'-[0-9]{5}',key) is not None,'INVALID_MANAGED_ID');unit=key;col=parts[1]
   elif len(parts)==5 and parts[:2]==('incoming','replace') and parts[2] in COLS:
@@ -89,7 +96,8 @@ def bundle(row):
   name=PurePosixPath(p).name;ext=PurePosixPath(p).suffix.lower()
   if ext=='.txt':txt.append(p)
   elif name.casefold().startswith('og.') or PurePosixPath(p).stem.casefold().endswith('.og'):og.append(p)
-  elif ext in EXTS:image.append(p)
+  elif ext=='.url' and row['collection']=='videa':image.append(p)
+  elif ext in EXTS and row['collection']!='videa':image.append(p)
   else:raise Reject('UNSUPPORTED_FILE')
  if len(image)!=1 or len(txt)>1 or len(og)>1 or len(replace)>1:raise Reject('AMBIGUOUS_OR_INCOMPLETE_BUNDLE')
  if replace and PurePosixPath(replace[0]).suffix.lower() not in EXTS:raise Reject('UNSUPPORTED_REPLACEMENT')
@@ -101,6 +109,11 @@ def og_path(col,key,own):
 def request_role(item, path):
     name = PurePosixPath(path).name.casefold()
     stem, ext = PurePosixPath(name).stem, PurePosixPath(name).suffix
+    if item.startswith("bgzona-v-"):
+        try:
+            return video_contract.input_role(name)
+        except ValueError as exc:
+            raise Stop(str(exc)) from None
     if name == item + ".txt":
         return "txt"
     if name == "og.txt":
@@ -148,6 +161,9 @@ def verify_cleanup(previous, current, inputs):
 def apply_request(item, files, previous, registry, buffers, evidence):
  current=request_parts(item,files)
  prior=request_parts(item,previous)
+ if registry['items'][item]['collection']=='videa':
+  return video_intake.apply({'id':item},current,registry,buffers,evidence,
+                            clean=clean,previous=prior)[1]
  delta={role:v for role,v in current.items() if prior.get(role)!=v}
  if not delta:return 'UNCHANGED'
  row=registry['items'][item]
@@ -201,7 +217,14 @@ def existing_input(inputs, unit, row):
 
 def apply(row,registry,inputs,buffers,evidence,*,old_input=None, final_tree=False):
  """All changes are in detached dictionaries until the ENTIRE item succeeds."""
- files=row['files'];identity=row['id'] or row['unit'];old_input=inputs.get(identity,{}) if old_input is None else old_input;key=row['id'] or old_input.get('item');col=row['collection'];image,txt,og,replacement=bundle(row)
+ files=row['files'];identity=row['id'] or row['unit'];old_input=inputs.get(identity,{}) if old_input is None else old_input;key=row['id'] or old_input.get('item');col=row['collection']
+ image,txt,og,replacement=bundle(row)
+ if col=='videa':
+  if key is not None:raise Reject('EDIT_CLEANED_INCOMING_BY_ID')
+  if og and PurePosixPath(og).suffix.lower() not in ('.jpg','.png'):
+   raise Reject('INVALID_OG_SIDECAR')
+  fields={role:(p,files[p]) for role,p in (('original',image),('txt',txt),('og',og)) if p}
+  return video_intake.apply(row,fields,registry,buffers,evidence,clean=clean)
  hashes={p:digest(v) for p,v in sorted(files.items())};stamp=digest(data(hashes))
  if old_input.get('unit')==stamp and identity in inputs:return key,'UNCHANGED'
  old=deepcopy(registry['items'].get(key));description=text(files[txt]) if txt else ''
@@ -252,6 +275,8 @@ def read_activity(item):
 def mark_activity(before, after, accepted_at):
  def signature(item):
   og=item['og']
+  if item['collection']=='videa':
+   return item['title'],item['description'],item['links'],og['sha256']
   return item['description'],item['revisions'][-1]['sha256'],og['sha256'] if og else None
  for key,item in after.items():
   if item['state']!='published':continue
@@ -268,6 +293,12 @@ def snapshot(root,registry,buffers,source):
  catalog=[];payload={};hashes={p:digest(raw) for p,raw in buffers.items()};file_hashes={}
  for key,item in sorted(registry['items'].items()):
   if item['state']!='published':continue
+  if item['collection']=='videa':
+   path=item['og']['public_path'][1:]
+   need(path in buffers,'VIDEO_OG_MISSING')
+   catalog.append(video_contract.catalog_row(item))
+   payload['artifact/'+path]=buffers[path];file_hashes['artifact/'+path]=hashes[path]
+   continue
   rev=item['revisions'][-1];path=rev['public_path'].lstrip('/')
   if path not in buffers:continue  # Incomplete baseline remains explicitly blocked by migration report.
   og=item['og'];ogpath=og_path(item['collection'],key,og) if og else None
@@ -331,6 +362,7 @@ def publish(source,root,target=None,*,final_tree=False):
     next_reg,next_inputs,next_buffers=deepcopy(registry),deepcopy(inputs),dict(buffers);proof=[]
     try:
      key=row['id']
+     need(final_tree or row['collection']!='videa','VIDEO_REQUIRES_REAL_SOURCE')
      if final_tree and key is not None:
       previous=previous_rows.get(unit,{'files':{}})
       managed=managed_row(row)

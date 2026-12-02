@@ -16,8 +16,11 @@ def safe_path(value):
 
 def need(v,c):
  if not v:raise Rejected(c)
+from video_contract import image_name
+
 def image_path(path,ids):
  safe_path(path)
+ if image_name(path,ids):return path
  m=re.fullmatch(r'(?:bgz-media/)?(kolaji|poslaniya)/(full|og)/(bgzona-([pm])-[0-9]{5})(?:-r[0-9]{4}-[a-f0-9]{12}|-[a-f0-9]{12})?(?:_hu_[a-f0-9]+)?\.(?:jpg|jpeg|png|gif|webp)',path)
  need(m is not None and m[3] in ids and m[4]=={'kolaji':'p','poslaniya':'m'}[m[1]],'PUBLIC_NAMESPACE')
  return path

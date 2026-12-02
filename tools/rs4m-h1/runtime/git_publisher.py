@@ -53,6 +53,11 @@ def validate(folder):
    if rel in ('registry.json','expected-files.json','artifact/catalog.json'):continue
    P.need(rel.startswith(('artifact/','historical/')),'PUBLIC_SNAPSHOT_NAMESPACE');image_path(rel.split('/',1)[1],set(reg['items']))
   for key,item in reg['items'].items():
+   if item.get('collection')=='videa':
+    P.video_contract.validate_item(key,item,P.need);P.read_activity(item)
+    og=item['og'];rel=og['public_path'][1:]
+    P.need(m['files'].get('artifact/'+rel,m['files'].get('historical/'+rel))==og['sha256'],'PUBLIC_VIDEO_OG')
+    continue
    P.need(set(item)-{'activity'}=={'id','collection','number','page_url','state','slideshow','description','desired_revision','revisions','og'},'PUBLIC_ITEM_FIELDS');P.read_activity(item)
    images=[(v['public_path'],v) for v in item['revisions']]
    for v in item['revisions']:P.need(set(v)=={'number','public_path','ext','format','width','height','frames','durations_ms','loop','sha256','bytes','blob'},'PUBLIC_REVISION_FIELDS')
@@ -62,7 +67,7 @@ def validate(folder):
     rel=path.lstrip('/');h=m['files'].get('artifact/'+rel,m['files'].get('historical/'+rel));P.need(v['sha256']==h and v['blob']=='objects/'+h+v['ext'],'PUBLIC_BYTES_IDENTITY')
  for f in (folder/'reports').glob('*.json'):
   report=json.loads(f.read_bytes());P.need(set(report)=={'source','status','accepted','skipped','items','snapshot','sanitized_images'},'PUBLIC_REPORT_FIELDS')
-  for row in report['items']:P.need(set(row)=={'item','status','reason'} and (row['item'] is None or P.re.fullmatch('bgzona-[pm]-[0-9]{5}',row['item']) is not None) and P.re.fullmatch('[A-Z0-9_]+',row['reason']) is not None,'PUBLIC_REPORT_ITEM')
+  for row in report['items']:P.need(set(row)=={'item','status','reason'} and (row['item'] is None or P.re.fullmatch('bgzona-[pmv]-[0-9]{5}',row['item']) is not None) and P.re.fullmatch('[A-Z0-9_]+',row['reason']) is not None,'PUBLIC_REPORT_ITEM')
  return state
 
 def allowed(path):
